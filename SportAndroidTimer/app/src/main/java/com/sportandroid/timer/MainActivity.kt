@@ -1,10 +1,27 @@
 package com.sportandroid.timer
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.app.AlarmManager
 import android.os.Bundle
+import android.provider.Settings
+import android.os.PowerManager
+import android.net.Uri
+import android.content.Intent
+import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +29,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -29,7 +47,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +73,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            KeepScreenOnWhileRunning()
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF4CAF50),
@@ -74,6 +96,50 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (!TimerForegroundService.isRunning(this)) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        try {
+            startService(
+                Intent(this, TimerForegroundService::class.java).apply {
+                    action = TimerForegroundService.ACTION_TICK
+                }
+            )
+        } catch (exception: Exception) {
+            Log.w("MainActivity", "Unable to refresh the running timer", exception)
+        }
+    }
+}
+
+@Composable
+private fun KeepScreenOnWhileRunning() {
+    val running by TimerRuntime.state.collectAsState()
+    val view = LocalView.current
+    DisposableEffect(running.isRunning) {
+        val window = view.context.findActivity()?.window
+        if (running.isRunning) {
+            view.keepScreenOn = true
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            view.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            view.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }
 
 @Composable
@@ -87,7 +153,7 @@ private fun SplashScreen() {
         Image(
             painter = painterResource(R.drawable.splash_image),
             contentDescription = "Sport Interval Timer splash screen",
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize(0.25f),
             contentScale = ContentScale.Fit
         )
     }
@@ -97,6 +163,47 @@ private fun SplashScreen() {
 @Composable
 fun TimerScreen(viewModel: IntervalTimerViewModel = viewModel()) {
     val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        // Ask the user to disable battery optimization so the timer survives sleep / Doze.
+        try {
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            val packageName = context.packageName
+            if (powerManager != null && !powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                context.startActivity(intent)
+            }
+        } catch (_: Exception) {
+            // Some devices block this intent; timer still uses AlarmManager + FGS.
+        }
+
+        // Exact alarms are required for reliable interval beeps while the screen is off.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val alarmManager = context.getSystemService(AlarmManager::class.java)
+                if (alarmManager != null && !alarmManager.canScheduleExactAlarms()) {
+                    val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                    context.startActivity(intent)
+                }
+            } catch (_: Exception) {
+                // Optional; inexact alarms still fire, just less precisely.
+            }
+        }
+    }
 
     // Load system sounds once
     LaunchedEffect(Unit) {
@@ -111,7 +218,8 @@ fun TimerScreen(viewModel: IntervalTimerViewModel = viewModel()) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()), // Make the column scrollable
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -162,6 +270,23 @@ fun TimerScreen(viewModel: IntervalTimerViewModel = viewModel()) {
                     )
                 }
             }
+
+            // Total timer duration
+            Text(
+                text = "Total time (${viewModel.totalMinutes} min)",
+                color = Color.White,
+                fontWeight = FontWeight.Medium
+            )
+            Slider(
+                value = viewModel.totalMinutes.toFloat(),
+                onValueChange = { value ->
+                    viewModel.setSelectedTotalMinutes((kotlin.math.round(value / 5f) * 5).toInt().coerceIn(5, 120))
+                },
+                valueRange = 5f..120f,
+                steps = 22, // 23 positions, 5-minute increments (5–120)
+                enabled = !viewModel.isRunning,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             // Interval slider
             Text(
@@ -267,7 +392,7 @@ fun TimerScreen(viewModel: IntervalTimerViewModel = viewModel()) {
             Button(
                 onClick = {
                     if (viewModel.isRunning) {
-                        viewModel.stopTimer()
+                        viewModel.stopTimer(context)
                     } else {
                         viewModel.startTimer(context)
                     }
@@ -291,10 +416,14 @@ fun TimerScreen(viewModel: IntervalTimerViewModel = viewModel()) {
 
             // Status text
             Text(
-                text = if (viewModel.isRunning)
-                    "Timer running… will beep every ${viewModel.intervalSeconds}s"
-                else
-                    "Ready. Select interval & sound, then press START.",
+                text = when {
+                    viewModel.isExpired ->
+                        "Time is up — alert repeats every ${viewModel.intervalSeconds}s until STOP."
+                    viewModel.isRunning ->
+                        "Screen stays on. At 0 it beeps, even if the phone is locked."
+                    else ->
+                        "Ready. Select interval & sound, then press START."
+                },
                 color = Color.Gray,
                 textAlign = TextAlign.Center,
                 fontSize = 13.sp

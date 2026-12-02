@@ -4,7 +4,7 @@
             "outputFile": "com.sportandroid.timer.app-mergeDebugResources-47:/values-v21/values-v21.xml",
             "map": [
                 {
-                    "source": "/home/marius/.gradle/caches/8.9/transforms/5b266e964a5ecceaeb29d258206a0758/transformed/core-1.15.0/res/values-v21/values-v21.xml",
+                    "source": "/home/marius/.gradle/caches/9.7.1/transforms/fd5f0d51e2ba952f3ec7d344f44b7f8c/transformed/core-1.15.0/res/values-v21/values-v21.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,13",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4",

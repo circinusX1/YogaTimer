@@ -1,35 +1,39 @@
 # Sport Interval Timer (Android)
 
-A simple repeating interval timer for sports / training.
+Interval sports timer that keeps counting and beeping after the screen turns off until you press **STOP**.
 
-## Features
-- Select interval from **10 to 120 seconds**
-- Plays a **selectable system notification sound** (beep) every time the interval expires
-- Keeps running until you press **Stop** or exit the app
-- Built with Kotlin + Jetpack Compose + Coroutines
+## Sleep / Doze reliability
 
-## How to build the APK
+The previous version used only a coroutine `delay` loop inside a foreground service. Android Doze can suspend those delays when the phone sleeps, so intervals stopped.
 
-### Option A – Android Studio (recommended)
-1. Install [Android Studio](https://developer.android.com/studio) (latest stable).
-2. Open the project folder `SportAndroidTimer` in Android Studio.
-3. When prompted, let it download the Gradle wrapper and missing SDKs.
-4. Click **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-5. The APK will appear in `app/build/outputs/apk/debug/app-debug.apk`.
-6. Copy that file to your phone and install it (enable “Install from unknown sources” if needed).
+This build uses three layers so the timer survives sleep:
 
-### Option B – Command line
-```bash
-cd SportAndroidTimer
-./gradlew assembleDebug
+1. **Foreground service** (`mediaPlayback`) with an ongoing notification and STOP action
+2. **PARTIAL_WAKE_LOCK** (refreshed while running)
+3. **AlarmManager `setExactAndAllowWhileIdle`** as a backup wake-up for each tick / beep
+
+On first launch the app asks for:
+
+- Notification permission (Android 13+)
+- Battery optimization exemption (strongly recommended)
+- Exact alarm permission (Android 12+)
+
+Grant those for best reliability, especially on aggressive OEM battery savers (Xiaomi, Samsung, Huawei, etc.).
+
+## Behavior
+
+- Choose interval (10–120s), optional change-position delay, total session length, and sound
+- **START** starts the foreground service; countdown and beeps continue with the screen off
+- After the total time ends, a triple beep repeats every interval until **STOP**
+- **STOP** (in the app or the notification) fully cancels alarms, wake lock, and the service
+
+## Project layout
+
 ```
-(The first time you will need the Android SDK and a `local.properties` file pointing to it.)
+app/src/main/java/com/sportandroid/timer/
+  MainActivity.kt
+  IntervalTimerViewModel.kt
+  TimerForegroundService.kt
+```
 
-## Project structure
-- `IntervalTimerViewModel.kt` – Coroutine-based repeating timer + system sound loading
-- `MainActivity.kt` – Compose UI (slider, sound picker, Start/Stop)
-
-## Notes
-- Minimum Android version: API 26 (Android 8.0)
-- The timer uses `viewModelScope` so it is automatically cleaned up when the app is destroyed.
-- Sound list comes from the device’s notification ringtones.
+Build with Android Studio (AGP + Compose) targeting SDK 35 / minSdk 26.

@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,9 @@ class IntervalTimerViewModel : ViewModel() {
     var isRunning by mutableStateOf(false)
         private set
 
+    var isExpired by mutableStateOf(false)
+        private set
+
     // Selected sound URI (null = default notification sound)
     var selectedSoundUri by mutableStateOf<Uri?>(null)
         private set
@@ -43,6 +47,12 @@ class IntervalTimerViewModel : ViewModel() {
     private var currentRingtone: Ringtone? = null
     private var currentMediaPlayer: MediaPlayer? = null
     private var previewRingtone: Ringtone? = null
+
+    var totalMinutes by mutableIntStateOf(30)
+        private set
+
+    var totalRemainingMinutes by mutableIntStateOf(30)
+        private set
 
     data class SoundItem(
         val title: String,
@@ -95,43 +105,57 @@ class IntervalTimerViewModel : ViewModel() {
         previewRingtone = RingtoneManager.getRingtone(context, uri)?.also { it.play() }
     }
 
-    fun startTimer(context: Context) {
-        if (isRunning) return
-
-        stopTimer() // safety
-
-        isRunning = true
-        remainingSeconds = intervalSeconds
-
-        timerJob = viewModelScope.launch {
-            while (isActive) {
-                while (remainingSeconds > 0) {
-                    delay(1000L)
-                    remainingSeconds--
-                }
-                playBeep(context)
-                remainingSeconds = changePositionDelaySeconds
-                while (remainingSeconds > 0) {
-                    delay(1000L)
-                    remainingSeconds--
-                }
-                playQuietBeep(context)
-                remainingSeconds = intervalSeconds
+    private val stateCollector = viewModelScope.launch {
+        TimerRuntime.state.collect { runtimeState ->
+            isRunning = runtimeState.isRunning
+            remainingSeconds = runtimeState.remainingSeconds
+            totalRemainingMinutes = runtimeState.totalRemainingMinutes
+            isExpired = runtimeState.isExpired
+            if (runtimeState.isRunning) {
+                intervalSeconds = runtimeState.intervalSeconds
             }
         }
     }
 
-    fun stopTimer() {
-        timerJob?.cancel()
-        timerJob = null
-        isRunning = false
-        remainingSeconds = intervalSeconds
-        currentRingtone?.stop()
-        currentRingtone = null
-        currentMediaPlayer?.release()
-        currentMediaPlayer = null
+    fun setSelectedTotalMinutes(minutes: Int) {
+        if (!isRunning) {
+            totalMinutes = minutes.coerceIn(5, 120)
+            totalRemainingMinutes = totalMinutes
+        }
+    }
+
+    fun startTimer(context: Context) {
+        if (isRunning) return
+
+        val uri = selectedSoundUri
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val intent = TimerForegroundService.startIntent(
+            context,
+            intervalSeconds,
+            totalMinutes,
+            changePositionDelaySeconds,
+            uri
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    fun stopTimer(context: Context) {
+        context.startService(TimerForegroundService.stopIntent(context))
         previewRingtone?.stop()
         previewRingtone = null
+        currentRingtone?.stop()
+        currentRingtone = null
+        try {
+            currentMediaPlayer?.stop()
+        } catch (_: Exception) {
+            // The player may already have stopped or completed.
+        }
+        currentMediaPlayer?.release()
+        currentMediaPlayer = null
     }
 
     private fun playBeep(context: Context) {
@@ -191,7 +215,8 @@ class IntervalTimerViewModel : ViewModel() {
     }
 
     override fun onCleared() {
-        stopTimer()
+        previewRingtone?.stop()
+        previewRingtone = null
         super.onCleared()
     }
 }
